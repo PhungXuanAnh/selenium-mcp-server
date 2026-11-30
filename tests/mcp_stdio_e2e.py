@@ -1636,7 +1636,9 @@ class McpStdioE2ETest(unittest.TestCase):
                         self.assertTrue(address_video_path.is_file())
                         bound_size = self._video_dimensions(bound_video_path)
                         address_size = self._video_dimensions(address_video_path)
-                        self.assertEqual(bound_size[0], address_size[0])
+                        # Native and screencast recordings round a fractional devicePixelRatio
+                        # viewport to even widths differently.
+                        self.assertLessEqual(abs(bound_size[0] - address_size[0]), 2)
                         self.assertEqual(bound_size[1] + 64, address_size[1])
                         self.assertFalse(list(video_directory.glob(".*")))
                         self.assertFalse(
