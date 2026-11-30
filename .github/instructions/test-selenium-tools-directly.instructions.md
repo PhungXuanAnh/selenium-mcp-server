@@ -6,7 +6,7 @@ Provide project context and coding guidelines that AI should follow when generat
 This document provides examples of how to call selenium MCP server tools directly from Python code without using the MCP protocol. This is useful for testing, debugging, or integrating the tools into other Python applications.
 
 These imports call the legacy implementation functions directly; `--tool-profile` only
-changes the Agent-visible MCP surface. MCP launches use the 11-name `compact` profile by
+changes the Agent-visible MCP surface. MCP launches use the 12-name `compact` profile by
 default. Pass `--tool-profile legacy` only when an MCP client requires the original 24
 names. The compact surface advertises no legacy aliases and maps calls as follows:
 
@@ -19,6 +19,7 @@ names. The compact surface advertises no legacy aliases and maps calls as follow
 - both JavaScript calls → `run_javascript(javascript_code, capture_console=false|true)`
 - `get_style_an_element` → `get_element_style(element_ref=...)`
 - waits → `wait_for(condition="ready|url|element|text|network_idle|network_response|all|any", ...)`; route waits use cursor/filters/JSON predicates and network idle can ignore declared polling URLs
+- request headers → `request_headers(action="set|clear|list", handle=..., headers=..., url_patterns=..., redact=...)` in both profiles; `url_patterns` is required for `set`
 - tab video → `record_video(action="start|status|stop", file_name=..., directory=..., include_address=..., window_handle=..., max_duration_seconds=..., window_handles=...)`; start records one fixed handle, one MP4 following switches among 2-4 listed handles, or the active tab when both selectors are omitted; paths follow screenshot rules
 
 Recommended compact MCP workflow: `tabs(list) → navigate → wait_for → query_elements →

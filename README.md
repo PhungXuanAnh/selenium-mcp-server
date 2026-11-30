@@ -80,6 +80,7 @@ PYTHONPATH=src python -m mcp_server_selenium --port 9222 --user_data_dir /tmp/ch
 - **Element Discovery & Interaction**: Find elements by multiple criteria (text, class, ID, attributes, XPath) and interact with them through clicking and input value setting
 - **Advanced Element Querying**: Get single elements, multiple elements with pagination, and direct child nodes with comprehensive filtering options
 - **Screenshots**: Capture named PNG screenshots of the active tab in the default workspace location or an explicit output directory
+- **Request Headers**: Add headers such as `Debug: true` to one tab's requests whose URLs match explicit patterns, like the ModHeader extension
 - **Tab Video Recording**: Record one fixed tab or one MP4 that follows active-tab switches across selected tabs, optionally with a synthetic URL header
 - **Element Styling**: Retrieve CSS styles and computed style information for any element
 - **JavaScript Execution**: Execute custom JavaScript code in browser console with optional console output capture
@@ -92,8 +93,8 @@ PYTHONPATH=src python -m mcp_server_selenium --port 9222 --user_data_dir /tmp/ch
 # 3. Available Tools
 
 The default `compact` profile is documented in [Compact Profile (Default)](#37-compact-profile-default).
-The explicit `--tool-profile legacy` compatibility fallback provides the following 24
-tools with their original names and call contracts.
+The explicit `--tool-profile legacy` compatibility fallback provides the following 25
+tools: the original 24 names and call contracts plus `request_headers`.
 
 ## 3.1. Navigation and Page Management
 - `navigate(url, timeout)` - Navigate to a specified URL with Chrome browser
@@ -104,6 +105,7 @@ tools with their original names and call contracts.
 - `close_tab(handle=None)` - Close a specific tab, or the active tab when no handle is provided
 - `take_screenshot(file_name, directory="tmp/selenium-screenshot")` - Take a screenshot of the active tab. A descriptive `file_name` is required; `.png` is added when omitted. When the Agent knows its current workspace path, it should prefer an absolute `directory` inside that workspace so the destination does not depend on the MCP server cwd. Otherwise, omit `directory` to use the configured workspace default. Existing files receive a numeric suffix instead of being overwritten.
 - `record_video(action, file_name="", directory="tmp/selenium-video", include_address=false, window_handle="", max_duration_seconds=600, window_handles=[])` - `start` records one fixed `window_handle`, one MP4 following switches among 2-4 `window_handles`, or the active tab when both are omitted. The selectors are mutually exclusive. Always call `stop` immediately after the final browser action; the finite deadline auto-finalizes only as a fallback. Paths follow screenshot rules and `include_address=true` adds a synthetic URL header.
+- `request_headers(action, handle="", headers={}, url_patterns=[], redact=true)` - `set` adds or replaces headers on one tab's requests whose URL matches `url_patterns`, `clear` removes rules, `list` shows them. Same contract in both profiles; see [Request headers](#request-headers).
 
 ## 3.2. Element Interaction
 - `get_an_element(text, class_name, id, attributes, element_type, in_iframe_id, in_iframe_name, return_html, xpath)` - Get an element identified by various criteria
@@ -133,7 +135,7 @@ tools with their original names and call contracts.
 
 ## 3.7. Compact Profile (Default)
 
-The compact profile is the default and exposes the same browser capabilities through 11
+The compact profile is the default and exposes the same browser capabilities through 12
 tools and a smaller `tools/list` payload. It remains under evaluation; use
 `--tool-profile legacy` when an existing client still depends on the original 24 names.
 Legacy removal, if ever planned, will be announced as a separate breaking lifecycle
@@ -156,7 +158,7 @@ workflow is:
 tabs(list) -> navigate -> wait_for -> query_elements -> interact_element -> take_screenshot
 ```
 
-Use only fields relevant to an action. The 24 legacy names map to compact as follows:
+Use only fields relevant to an action. The 25 legacy names map to compact as follows:
 
 | Legacy tool | Compact call |
 |---|---|
@@ -167,6 +169,7 @@ Use only fields relevant to an action. The 24 legacy names map to compact as fol
 | `close_tab(handle)` | `tabs(action="close", handle=handle)` |
 | `take_screenshot(file_name, directory)` | `take_screenshot(file_name, directory, mode="viewport")` |
 | `record_video(action, file_name, directory, include_address, window_handle, max_duration_seconds, window_handles)` | Same `record_video(...)` contract in both profiles |
+| `request_headers(action, handle, headers, url_patterns, redact)` | Same `request_headers(...)` contract in both profiles |
 | `check_page_ready(wait_seconds)` | `wait_for(condition="ready", state="complete")` |
 | `get_console_logs(log_level)` | `browser_logs(action="console", log_level=log_level)` |
 | `get_network_logs(filter_url_by_text, only_errors_log)` | `browser_logs(action="network", filter_url_by_text=..., only_errors_log=...)` |
@@ -198,8 +201,8 @@ Each line is one JSON arguments object for the workflow step in the same order:
 {"file_name":"login-result","mode":"full_page"}
 ```
 
-`tabs(action="list")` also reports the active handle, URL/title/`readyState` of every
-tab, Chrome and ChromeDriver versions, and the absolute download directory. `open`
+`tabs(action="list")` also reports the active handle, URL/title/`readyState` and request
+header rules (values redacted) of every tab, Chrome and ChromeDriver versions, and the absolute download directory. `open`
 activates its new tab; `switch` requires a listed handle; `close` accepts a handle or the
 active tab but never the final tab. Serialize tab-sensitive calls.
 
@@ -405,6 +408,32 @@ Treat screenshots, videos, visible URLs, uploads, downloads, response bodies, ra
 as potentially sensitive. They can contain credentials, PHI, or data from another origin
 in the shared session. Use explicit artifact paths and `redact=false` only when authorized.
 
+### Request headers
+
+`request_headers` adds headers to the requests of one tab, like the ModHeader extension,
+for example `Debug: true` so a QA environment routes the tab to live dev code. It covers
+page loads, scripts, CSS, images, and `fetch`/XHR, which `run_javascript` cannot.
+
+- `set` adds or replaces (case-insensitively) header name/value pairs for requests whose
+  URL matches one of `url_patterns`. `handle` defaults to the active tab. `url_patterns`
+  is required and uses CDP Fetch globs (`*` any run, `?` one character), so headers never
+  reach third-party hosts by default: `*://*.qa.showheroes.com/*`.
+- `clear` removes the rules of `handle`, or of every tab when `handle` is omitted.
+- `list` returns the rules per tab with values shown as `[REDACTED]`; `redact=false`
+  reveals them.
+- Rules last across navigations in that tab and end when the tab closes, on `clear`, and
+  when the server stops. Other tabs never get them.
+- Header names must be HTTP tokens. `Host`, `Content-Length`, and `Cookie` are managed by
+  Chrome and rejected.
+- Requests made by out-of-process (cross-site) iframes, workers, and service workers are
+  not intercepted.
+
+```jsonl
+{"action":"set","headers":{"Debug":"true"},"url_patterns":["*://*.qa.showheroes.com/*"]}
+{"action":"list"}
+{"action":"clear"}
+```
+
 ### Complete compact action examples
 
 Each line below is one complete JSON arguments object for the named tool. Replace handle,
@@ -489,6 +518,16 @@ reference, request-ID, path, URL, and expected-text placeholders with observed v
 {"action":"start","file_name":"checkout-tabs-with-url","directory":"/absolute/workspace/evidence","include_address":true,"window_handles":["FIRST_HANDLE","SECOND_HANDLE"],"max_duration_seconds":1800}
 {"action":"status"}
 {"action":"stop"}
+```
+
+#### `request_headers`
+
+```jsonl
+{"action":"set","headers":{"Debug":"true"},"url_patterns":["*://*.qa.showheroes.com/*"]}
+{"action":"set","handle":"TAB_HANDLE_FROM_LIST","headers":{"X-Feature":"beta"},"url_patterns":["https://app.example.com/*","https://api.example.com/*"]}
+{"action":"list","redact":false}
+{"action":"clear","handle":"TAB_HANDLE_FROM_LIST"}
+{"action":"clear"}
 ```
 
 #### `browser_logs`
@@ -609,6 +648,33 @@ only into Chrome launched by the server, which runs with `--ozone-platform=x11`.
 something is missing, the server logs a warning and Chrome closes normally. An already
 running Chrome gets the behavior after it is restarted by the server.
 
+**Local Network Access opt-out.** Chrome blocks a page on a public origin (such as a QA
+site) from loading a resource whose host resolves to `127.0.0.1`, such as a local webpack
+bundle; the network log shows `corsError: LocalNetworkAccessPermissionDenied`, and CDP
+permission grants do not lift it. Set `SELENIUM_MCP_DISABLE_LOCAL_NETWORK_ACCESS_CHECKS=1`
+in one server's environment to launch its Chrome with
+`--disable-features=LocalNetworkAccessChecks` (verified on Chrome 158). It is off by
+default because it removes a protection for every page in that profile. The flag applies
+when the server starts Chrome; an already running Chrome of that profile must be closed
+for good first (tray menu **Close Chrome for good** or Chrome **Exit**). For example, for
+the `viralize` profile:
+
+```json
+{
+  "mcpServers": {
+    "selenium": {
+      "command": "/path/to/selenium-mcp-server/.venv/bin/python",
+      "args": [
+        "-m", "mcp_server_selenium",
+        "--user_data_dir=/home/user/.selenium-mcp-server-chrome-profile/viralize",
+        "--port=9228"
+      ],
+      "env": {"SELENIUM_MCP_DISABLE_LOCAL_NETWORK_ACCESS_CHECKS": "1"}
+    }
+  }
+}
+```
+
 # 5. Usage
 
 ## 5.1. Running the MCP Server
@@ -618,7 +684,7 @@ running Chrome gets the behavior after it is restarted by the server.
 After installing via pip/uv, you can run the server directly:
 
 ```bash
-# Basic usage with the default 11-tool compact surface
+# Basic usage with the default 12-tool compact surface
 python -m mcp_server_selenium
 
 # Use the original 24 tool names for compatibility

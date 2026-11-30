@@ -255,6 +255,9 @@ def quit_driver():
             recording_manager.shutdown()
         except Exception:
             logger.exception("Failed to clean up active video recording")
+        from .tools.request_header_rules import request_header_rules
+
+        request_header_rules.clear()
         driver_instance.quit()
         driver_instance = None
         _configured_download_session = ""

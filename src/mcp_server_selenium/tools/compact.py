@@ -18,6 +18,7 @@ from .local_storage import (
     local_storage_remove,
     local_storage_remove_all,
 )
+from .request_header_rules import request_headers_json
 from .screenshot import (
     DEFAULT_SCREENSHOT_DIRECTORY,
 )
@@ -46,6 +47,22 @@ def tabs(
             raise ValueError("handle is required when action='switch'")
         return switch_tab(handle)
     return close_tab(handle)
+
+
+@compact_mcp.tool(
+    description='Per-tab headers on requests matching required url_patterns (CDP Fetch globs), kept across navigations. set: handle defaults to active; clear: no handle clears all; list redacts values unless redact=false. Example JSON: {"action":"set","headers":{"Debug":"true"},"url_patterns":["*://*.qa.showheroes.com/*"]}'
+)
+def request_headers(
+    action: Literal["set", "clear", "list"],
+    handle: str = "",
+    headers: dict[str, str] = {},
+    url_patterns: list[str] = [],
+    redact: bool = True,
+) -> str:
+    """Add, clear, or list per-tab request header rules."""
+    return request_headers_json(
+        ensure_driver_initialized(), action, handle, headers, url_patterns, redact
+    )
 
 
 @compact_mcp.tool(description='peek preserves; consume removes. Network supports event/cursor/time, URL/error fields, filters for regex/method/type/request/status, and default redaction. response requires request_id. Example JSON: {"action":"network","event_type":"response"}')

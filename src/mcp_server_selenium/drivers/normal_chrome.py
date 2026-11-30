@@ -21,9 +21,16 @@ from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.chrome.service import Service as ChromeService
 
 from .. import desktop_tray
+from ..config import DISABLE_LOCAL_NETWORK_ACCESS_CHECKS
 from ..focus_guard import FocusGuard, FocusGuardedChrome
 
 logger = logging.getLogger(__name__)
+
+
+def _local_network_access_arguments() -> list[str]:
+    if not DISABLE_LOCAL_NETWORK_ACCESS_CHECKS:
+        return []
+    return ["--disable-features=LocalNetworkAccessChecks"]
 
 
 class NormalChromeDriver:
@@ -626,7 +633,8 @@ class NormalChromeDriver:
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--start-maximized",  # Start Chrome maximized
-                "--auto-open-devtools-for-tabs"  # Auto-open DevTools for new tabs
+                "--auto-open-devtools-for-tabs",  # Auto-open DevTools for new tabs
+                *_local_network_access_arguments(),
             ]
             
             cmd, env = self._with_close_to_tray(cmd)
@@ -705,7 +713,8 @@ class NormalChromeDriver:
                 "--no-default-browser-check",
                 "--enable-logging",  # Enable logging
                 "--start-maximized",  # Start Chrome maximized
-                "--auto-open-devtools-for-tabs"  # Auto-open DevTools for new tabs
+                "--auto-open-devtools-for-tabs",  # Auto-open DevTools for new tabs
+                *_local_network_access_arguments(),
             ]
             
             cmd, env = self._with_close_to_tray(cmd)

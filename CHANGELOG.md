@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
+- Add `request_headers(action="set|clear|list")` to both tool profiles: per-tab request headers (like ModHeader) for requests matching required CDP Fetch URL patterns, kept across navigations until the tab closes, `clear`, or server shutdown, with redacted values in `list` and rule summaries in `tabs(action="list")`
+- Add `SELENIUM_MCP_DISABLE_LOCAL_NETWORK_ACCESS_CHECKS=1` to launch Chrome with `--disable-features=LocalNetworkAccessChecks`, so a public QA page can load a script from `127.0.0.1`
 - On Linux X11, closing a server-launched Chrome window hides it to one shared **Selenium MCP** tray icon; the menu lists hidden windows by project, restores them, and closes a project's Chrome for good
 - Add an 11-tool compact surface that maps all existing browser capabilities while retaining the original 24-tool legacy profile as an explicit compatibility fallback
 - Add tab-bound MP4 recording with `start|status|stop`, optional explicit `window_handle` selection, screenshot-style `file_name` plus `directory` destinations, atomic artifacts, and an optional synthetic dynamic URL header

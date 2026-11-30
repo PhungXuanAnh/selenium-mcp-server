@@ -1,3 +1,11 @@
+import os
+
+# Chrome's Local Network Access blocks a public page (e.g. a QA site) from loading scripts from
+# 127.0.0.1 (e.g. a local dev bundle). "1" launches Chrome with that check off.
+DISABLE_LOCAL_NETWORK_ACCESS_CHECKS = (
+    os.environ.get("SELENIUM_MCP_DISABLE_LOCAL_NETWORK_ACCESS_CHECKS") == "1"
+)
+
 
 LOGGING_CONFIG = {
     "version": 1,

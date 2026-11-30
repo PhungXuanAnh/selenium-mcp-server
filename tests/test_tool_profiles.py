@@ -24,6 +24,7 @@ EXPECTED_LEGACY_SIGNATURES = {
     "close_tab": "(handle: Optional[str] = None) -> str",
     "take_screenshot": "(file_name: str, directory: str = 'tmp/selenium-screenshot') -> str",
     "record_video": "(action: Literal['start', 'stop', 'status'], file_name: str = '', directory: str = 'tmp/selenium-video', include_address: bool = False, window_handle: str = '', max_duration_seconds: float = 600.0, window_handles: list[str] = []) -> str",
+    "request_headers": "(action: Literal['set', 'clear', 'list'], handle: str = '', headers: dict[str, str] = {}, url_patterns: list[str] = [], redact: bool = True) -> str",
     "check_page_ready": "(wait_seconds: int = 0) -> str",
     "get_console_logs": "(log_level: str = '') -> str",
     "get_network_logs": "(filter_url_by_text: str = '', only_errors_log: bool = False) -> str",
@@ -55,6 +56,7 @@ EXPECTED_COMPACT_TOOLS = {
     "run_javascript",
     "get_element_style",
     "record_video",
+    "request_headers",
 }
 
 EXPECTED_COMPACT_PARAMETERS = {
@@ -124,6 +126,7 @@ EXPECTED_COMPACT_PARAMETERS = {
         "computed_style",
     ),
     "run_javascript": ("javascript_code", "capture_console", "timeout"),
+    "request_headers": ("action", "handle", "headers", "url_patterns", "redact"),
 }
 
 
@@ -173,7 +176,7 @@ class ToolProfileTests(unittest.TestCase):
                 separators=(",", ":"),
             ).encode()
         )
-        self.assertLess(compact_payload_bytes, 12 * 1024)
+        self.assertLess(compact_payload_bytes, 13 * 1024)
         compact_by_name = {tool.name: tool for tool in compact_tools}
         guidance = {
             "tabs": ("list needs no extra field", "browser versions", "download directory"),
@@ -187,6 +190,7 @@ class ToolProfileTests(unittest.TestCase):
             "wait_for": ("one-deadline waits", "network_response/all/any", "polling ignores", "cursor/route/json predicates", "peeked, not consumed"),
             "get_element_style": ("requires element_ref", "return_html=true", "independently"),
             "run_javascript": ("promises are awaited", "bounded typed envelopes", "never reads logs", "preserving older"),
+            "request_headers": ("url_patterns", "required", "handle defaults to active", "redacts values"),
         }
         for tool_name, fragments in guidance.items():
             description = compact_by_name[tool_name].description.lower()
@@ -204,6 +208,11 @@ class ToolProfileTests(unittest.TestCase):
                 "action": "click",
                 "element_ref": "el_REF",
                 "options": {"click_mode": "native"},
+            },
+            "request_headers": {
+                "action": "set",
+                "headers": {"Debug": "true"},
+                "url_patterns": ["*://*.qa.showheroes.com/*"],
             },
         }
         for tool_name, expected in expected_live_examples.items():
@@ -249,7 +258,7 @@ class ToolProfileTests(unittest.TestCase):
             Path(__file__).resolve().parents[1]
             / ".github/instructions/test-selenium-tools-directly.instructions.md"
         ).read_text()
-        self.assertIn("MCP launches use the 11-name `compact` profile", agent_guidance)
+        self.assertIn("MCP launches use the 12-name `compact` profile", agent_guidance)
         self.assertIn("default. Pass `--tool-profile legacy`", agent_guidance)
         self.assertIn("--tool-profile legacy", agent_guidance)
 
@@ -289,6 +298,7 @@ class ToolProfileTests(unittest.TestCase):
             ),
             "take_screenshot": ("mode", {"viewport", "full_page", "element"}),
             "record_video": ("action", {"start", "status", "stop"}),
+            "request_headers": ("action", {"set", "clear", "list"}),
             "browser_logs": ("action", {"console", "network", "response"}),
             "local_storage": (
                 "action", {"add", "read", "remove", "read_all", "remove_all"},

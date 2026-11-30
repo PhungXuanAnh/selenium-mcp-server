@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import contextmanager
 import fcntl
 import functools
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -29,13 +30,13 @@ LEGACY_TOOLS = {
     "get_elements", "click_to_element", "set_value_to_input_element",
     "run_javascript_in_console", "run_javascript_and_get_console_output",
     "get_style_an_element",
-    "record_video",
+    "record_video", "request_headers",
 }
 COMPACT_TOOLS = {
     "navigate", "tabs", "take_screenshot", "wait_for",
     "browser_logs", "local_storage", "query_elements", "interact_element",
     "run_javascript", "get_element_style",
-    "record_video",
+    "record_video", "request_headers",
 }
 FIXTURE_HTML = """<!doctype html>
 <title>Selenium compact E2E</title>
@@ -153,6 +154,82 @@ class QuietHandler(SimpleHTTPRequestHandler):
             self.wfile.write(body)
             return
         super().do_GET()
+
+
+class HeaderRecordingHandler(QuietHandler):
+    """Serve the workspace and record the Debug header of every request."""
+
+    def __init__(self, *args, debug_headers, **kwargs):
+        self.debug_headers = debug_headers
+        super().__init__(*args, **kwargs)
+
+    def do_GET(self):
+        self.debug_headers.append((self.path, self.headers.get("Debug")))
+        super().do_GET()
+
+
+@contextmanager
+def header_servers(workspace_path: Path):
+    """Run server A (the page) and server B (its script), each recording Debug headers."""
+    requests = {"a": [], "b": []}
+    servers = {}
+    for name in requests:
+        handler = functools.partial(
+            HeaderRecordingHandler,
+            directory=str(workspace_path),
+            debug_headers=requests[name],
+        )
+        servers[name] = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=servers[name].serve_forever, daemon=True).start()
+    port_b = servers["b"].server_address[1]
+    (workspace_path / "b.js").write_text("window.bLoaded = true;", encoding="utf-8")
+    (workspace_path / "page.html").write_text(
+        f'<!doctype html><title>Headers</title><script src="http://127.0.0.1:{port_b}/b.js"></script>',
+        encoding="utf-8",
+    )
+    try:
+        yield servers["a"].server_address[1], port_b, requests
+    finally:
+        for server in servers.values():
+            server.shutdown()
+            server.server_close()
+
+
+def public_origin_server(
+    temp_path: Path, public_port: int, disable_local_network_access_checks: bool
+) -> StdioServerParameters:
+    """Launch the server with Chrome treating 127.0.0.1:public_port as a public origin."""
+    shim_directory = temp_path / "chrome-shim"
+    shim_directory.mkdir()
+    shim = shim_directory / "google-chrome-stable"
+    shim.write_text(
+        "#!/bin/sh\n"
+        f'exec {shutil.which("google-chrome-stable")} '
+        f'--ip-address-space-overrides=127.0.0.1:{public_port}=public "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    environment = dict(
+        os.environ,
+        PYTHONPATH=str(PROJECT_ROOT / "src"),
+        PATH=f"{shim_directory}{os.pathsep}{os.environ['PATH']}",
+    )
+    environment.pop("SELENIUM_MCP_DISABLE_LOCAL_NETWORK_ACCESS_CHECKS", None)
+    if disable_local_network_access_checks:
+        environment["SELENIUM_MCP_DISABLE_LOCAL_NETWORK_ACCESS_CHECKS"] = "1"
+    return StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            "mcp_server_selenium",
+            "--user_data_dir",
+            str(temp_path / "chrome-profile"),
+            "--workspace_root",
+            str(temp_path / "workspace"),
+        ],
+        env=environment,
+        cwd=PROJECT_ROOT,
+    )
 
 
 class McpStdioE2ETest(unittest.TestCase):
@@ -474,7 +551,7 @@ class McpStdioE2ETest(unittest.TestCase):
                                     separators=(",", ":"),
                                 ).encode()
                             ),
-                            12 * 1024,
+                            13 * 1024,
                         )
                         self.assertIn(
                             "Recommended workflow",
@@ -2207,6 +2284,127 @@ class McpStdioE2ETest(unittest.TestCase):
                 http_thread.join(timeout=5)
                 if user_window:
                     self._x11_activate(user_window)
+
+    async def _run_request_headers_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            workspace_path = temp_path / "workspace"
+            workspace_path.mkdir()
+            with header_servers(workspace_path) as (port_a, _, requests):
+                page_url = f"http://127.0.0.1:{port_a}/page.html"
+                server = public_origin_server(temp_path, port_a, True)
+                try:
+                    async with stdio_client(server) as (read_stream, write_stream):
+                        async with ClientSession(read_stream, write_stream) as session:
+                            await session.initialize()
+
+                            async def call_json(tool_name, arguments):
+                                return json.loads(await self._call(session, tool_name, arguments))
+
+                            async def open_page(query):
+                                result = await call_json(
+                                    "navigate", {"url": f"{page_url}?{query}", "timeout": 20}
+                                )
+                                self.assertTrue(result["ok"], result)
+
+                            active_handle = (await call_json("tabs", {"action": "list"}))["active_handle"]
+                            rejected = await call_json(
+                                "request_headers", {"action": "set", "headers": {"Debug": "true"}}
+                            )
+                            self.assertEqual("invalid_rule", rejected["error"]["code"])
+                            rule = {"action": "set", "headers": {"Debug": "true"}, "url_patterns": [f"http://127.0.0.1:{port_a}/*"]}
+                            accepted = await call_json("request_headers", rule)
+                            self.assertEqual(active_handle, accepted["handle"])
+
+                            await open_page("n=1")
+                            # Page A is public and b.js is on loopback: only the LNA opt-out lets it load.
+                            loaded = await call_json(
+                                "run_javascript", {"javascript_code": "return window.bLoaded === true"}
+                            )
+                            self.assertTrue(self._typed_value(loaded["result"]))
+                            await open_page("n=2")
+
+                            tab_state = await call_json("tabs", {"action": "list"})
+                            self.assertEqual(
+                                [{"url_pattern": rule["url_patterns"][0], "headers": {"Debug": "[REDACTED]"}}],
+                                tab_state["tabs"][0]["request_header_rules"],
+                            )
+                            revealed = await call_json("request_headers", {"action": "list", "redact": False})
+                            self.assertEqual(
+                                {"Debug": "true"}, revealed["tabs"][0]["rules"][0]["headers"]
+                            )
+
+                            opened = await call_json("tabs", {"action": "open", "url": f"{page_url}?n=3"})
+                            await call_json("tabs", {"action": "switch", "handle": active_handle})
+                            await call_json("tabs", {"action": "close", "handle": opened["handle"]})
+                            cleared = await call_json("request_headers", {"action": "clear", "handle": active_handle})
+                            self.assertEqual([active_handle], cleared["cleared_handles"])
+                            await open_page("n=4")
+                            self.assertEqual([], (await call_json("request_headers", {"action": "list"}))["tabs"])
+                finally:
+                    NormalChromeDriver(
+                        user_data_dir=str(temp_path / "chrome-profile")
+                    )._kill_chrome_with_user_data_dir()
+
+            page_headers = {
+                path: debug for path, debug in requests["a"] if path.startswith("/page.html")
+            }
+            self.assertEqual(
+                {
+                    "/page.html?n=1": "true",
+                    "/page.html?n=2": "true",
+                    "/page.html?n=3": None,
+                    "/page.html?n=4": None,
+                },
+                page_headers,
+            )
+            self.assertIn(("/b.js", None), requests["b"])
+            self.assertTrue(all(debug is None for _, debug in requests["b"]))
+
+    async def _run_local_network_access_default_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            workspace_path = temp_path / "workspace"
+            workspace_path.mkdir()
+            (workspace_path / "probe.html").write_text("<!doctype html><title>Probe</title>", encoding="utf-8")
+            with header_servers(workspace_path) as (port_a, port_b, requests):
+                server = public_origin_server(temp_path, port_a, False)
+                try:
+                    async with stdio_client(server) as (read_stream, write_stream):
+                        async with ClientSession(read_stream, write_stream) as session:
+                            await session.initialize()
+                            await self._call(
+                                session,
+                                "navigate",
+                                {"url": f"http://127.0.0.1:{port_a}/probe.html", "timeout": 20},
+                            )
+                            # Chrome holds the loopback request behind a permission prompt or denies it.
+                            probe = json.loads(
+                                await self._call(
+                                    session,
+                                    "run_javascript",
+                                    {
+                                        "javascript_code": (
+                                            f"const load = fetch('http://127.0.0.1:{port_b}/b.js', {{mode: 'no-cors'}})"
+                                            ".then(() => 'loaded', () => 'blocked');"
+                                            "const wait = new Promise(resolve => setTimeout(() => resolve('pending'), 3000));"
+                                            "return await Promise.race([load, wait]);"
+                                        )
+                                    },
+                                )
+                            )
+                            self.assertIn(self._typed_value(probe["result"]), {"blocked", "pending"})
+                finally:
+                    NormalChromeDriver(
+                        user_data_dir=str(temp_path / "chrome-profile")
+                    )._kill_chrome_with_user_data_dir()
+            self.assertEqual([], requests["b"])
+
+    def test_request_headers_over_stdio(self) -> None:
+        asyncio.run(self._run_request_headers_workflow())
+
+    def test_local_network_access_blocks_loopback_by_default_over_stdio(self) -> None:
+        asyncio.run(self._run_local_network_access_default_workflow())
 
     def test_window_close_hides_to_shared_tray_over_stdio(self) -> None:
         asyncio.run(self._run_tray_workflow())

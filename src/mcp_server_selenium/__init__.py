@@ -11,6 +11,7 @@ from .tools import navigate
 from .tools import tabs
 from .tools import screenshot
 from .tools import video
+from .tools import request_headers
 from .tools import page_ready
 from .tools import logs
 from .tools import local_storage

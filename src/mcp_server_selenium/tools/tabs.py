@@ -3,6 +3,7 @@ import time
 from typing import Optional
 
 from ..server import auto_recover_stale_window, ensure_driver_initialized, mcp
+from .request_header_rules import request_header_rules
 from .video_recording import recording_manager
 
 
@@ -61,6 +62,7 @@ def list_tabs() -> str:
                 "url": target.get("url", ""),
             }
         tab["active"] = handle == active_handle
+        tab["request_header_rules"] = request_header_rules.rules(handle)
         tabs.append(tab)
 
     return json.dumps({"active_handle": active_handle, "tabs": tabs}, indent=2)

@@ -5,6 +5,7 @@ import logging
 
 from ..server import get_download_directory
 from .compact_waits import page_snapshot
+from .request_header_rules import request_header_rules
 from .tabs import page_targets
 from .video_recording import _DevToolsConnection
 
@@ -73,6 +74,7 @@ def list_tabs_result(driver) -> dict:
                 "title": title,
                 "url": url,
                 "ready_state": ready_state,
+                "request_header_rules": request_header_rules.rules(handle),
             }
         )
 
