@@ -28,6 +28,11 @@ def project_name(project: str) -> str:
     return Path(project).name or project
 
 
+def window_label(window, projects) -> str:
+    title = window.title.removesuffix(TITLE_SUFFIX)
+    return f"{project_name(projects[window.pid])}: {title}"
+
+
 class SeleniumTray:
     def __init__(self, desktop: Desktop) -> None:
         self.desktop = desktop
@@ -37,6 +42,7 @@ class SeleniumTray:
         self.indicator.set_title("Selenium MCP")
         self.indicator.set_status(AppIndicator.IndicatorStatus.ACTIVE)
         self.shown_state = None
+        self.window_items = {}
 
     def refresh(self) -> bool:
         """Rebuild the menu when it changed; return False once no tray Chrome is running."""
@@ -45,10 +51,17 @@ class SeleniumTray:
             return False
         projects = {chrome.pid: chrome.project for chrome in chromes}
         hidden = [window for window in self.desktop.hidden_windows() if window.pid in projects]
-        state = (hidden, chromes)
+        # A new menu closes the one that is open, and Chat or Gmail retitle a tab every few
+        # seconds, so a title change only relabels its item.
+        state = ([(window.window, window.pid) for window in hidden], chromes)
         if state != self.shown_state:
             self.indicator.set_menu(self.build_menu(hidden, projects, chromes))
             self.shown_state = state
+        for window in hidden:
+            item = self.window_items[window.window]
+            label = window_label(window, projects)
+            if item.get_label() != label:
+                item.set_label(label)
         return True
 
     def build_menu(self, hidden, projects, chromes) -> Gtk.Menu:
@@ -57,11 +70,12 @@ class SeleniumTray:
             empty = Gtk.MenuItem(label="No hidden Chrome windows")
             empty.set_sensitive(False)
             menu.append(empty)
+        self.window_items = {}
         for window in hidden:
-            title = window.title.removesuffix(TITLE_SUFFIX)
-            item = Gtk.MenuItem(label=f"{project_name(projects[window.pid])}: {title}")
+            item = Gtk.MenuItem(label=window_label(window, projects))
             item.connect("activate", self.on_restore, window.window)
             menu.append(item)
+            self.window_items[window.window] = item
         menu.append(Gtk.SeparatorMenuItem())
         close_item = Gtk.MenuItem(label="Close Chrome for good")
         close_menu = Gtk.Menu()
