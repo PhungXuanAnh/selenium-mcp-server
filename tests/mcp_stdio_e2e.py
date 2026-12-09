@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import struct
 import sys
@@ -2048,18 +2049,33 @@ class McpStdioE2ETest(unittest.TestCase):
         return "IsViewable" in info
 
     @staticmethod
-    def _tray_daemon_running() -> bool:
-        from mcp_server_selenium.desktop_tray.native import DAEMON_LOCK
-
-        if not DAEMON_LOCK.exists():
+    def _tray_daemon_running(daemon_lock: Path) -> bool:
+        if not daemon_lock.exists():
             return False
-        with DAEMON_LOCK.open("a") as lock:
+        with daemon_lock.open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return True
             fcntl.flock(lock, fcntl.LOCK_UN)
             return False
+
+    @staticmethod
+    def _stop_tray_daemon(home: Path) -> None:
+        """Stop the tray daemon started with this HOME; it stays up while any tray Chrome runs."""
+        from mcp_server_selenium.desktop_tray import DAEMON
+
+        home_variable = f"HOME={home}".encode()
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                command = (entry / "cmdline").read_bytes().split(b"\0")
+                environment = (entry / "environ").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if str(DAEMON).encode() in command and home_variable in environment:
+                os.kill(int(entry.name), signal.SIGTERM)
 
     @staticmethod
     def _gdbus(*arguments: str) -> str:
@@ -2124,7 +2140,7 @@ class McpStdioE2ETest(unittest.TestCase):
         if not os.environ.get("DISPLAY") or not all(shutil.which(tool) for tool in tools):
             self.skipTest("Tray E2E requires an X11 DISPLAY, xdotool, xprop, xwininfo and gdbus")
         from mcp_server_selenium.desktop_tray import DAEMON, DAEMON_UNSET, SYSTEM_PYTHON
-        from mcp_server_selenium.desktop_tray.native import Desktop, tray_chromes
+        from mcp_server_selenium.desktop_tray.native import DAEMON_LOCK, Desktop, tray_chromes
 
         user_window = self._x11_active_window()
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -2132,6 +2148,18 @@ class McpStdioE2ETest(unittest.TestCase):
             profile_path = temp_path / "chrome-profile"
             workspace_path = temp_path / "tray-project"
             workspace_path.mkdir()
+            # The tray daemon is one per HOME, and the user's may run a personal menu
+            # (~/.config/selenium-mcp-server/tray-menu.py), so the test runs its own.
+            home_path = temp_path / "home"
+            (home_path / ".cache").mkdir(parents=True)
+            (home_path / ".cache/selenium").symlink_to(Path.home() / ".cache/selenium")
+            daemon_lock = home_path / DAEMON_LOCK.relative_to(Path.home())
+            tray_environment = {
+                key: value for key, value in os.environ.items() if key != "XDG_CONFIG_HOME"
+            }
+            tray_environment["HOME"] = str(home_path)
+            # The compiled close-to-tray helper and the daemon log stay in the user's cache.
+            tray_environment.setdefault("XDG_CACHE_HOME", str(Path.home() / ".cache"))
             (workspace_path / "index.html").write_text(
                 '<!doctype html><title>Tray E2E</title><p id="state">alive</p>',
                 encoding="utf-8",
@@ -2152,7 +2180,7 @@ class McpStdioE2ETest(unittest.TestCase):
                     str(workspace_path),
                 ],
                 env=dict(
-                    os.environ,
+                    tray_environment,
                     PYTHONPATH=str(PROJECT_ROOT / "src"),
                     DBUS_SESSION_BUS_ADDRESS="",
                     XDG_RUNTIME_DIR="",
@@ -2180,14 +2208,16 @@ class McpStdioE2ETest(unittest.TestCase):
                         self.assertEqual(1, len(chromes), chromes)
                         chrome = chromes[0]
                         self.assertEqual(str(workspace_path), chrome.project)
-                        self.assertTrue(await self._eventually(self._tray_daemon_running))
+                        self.assertTrue(
+                            await self._eventually(lambda: self._tray_daemon_running(daemon_lock))
+                        )
 
                         alternate_cache = temp_path / "cache"
                         (alternate_cache / "selenium-mcp-server").mkdir(parents=True)
                         for runtime_dir in (None, str(temp_path)):
                             with self.subTest(runtime_dir=runtime_dir):
                                 daemon_env = {
-                                    key: value for key, value in os.environ.items()
+                                    key: value for key, value in tray_environment.items()
                                     if key not in DAEMON_UNSET and key != "XDG_RUNTIME_DIR"
                                 }
                                 daemon_env["XDG_CACHE_HOME"] = str(alternate_cache)
@@ -2233,7 +2263,7 @@ class McpStdioE2ETest(unittest.TestCase):
                         async with stdio_client(server) as (restart_read, restart_write):
                             async with ClientSession(restart_read, restart_write) as restarted:
                                 await restarted.initialize()
-                                self.assertEqual(11, len((await restarted.list_tools()).tools))
+                                self.assertEqual(12, len((await restarted.list_tools()).tools))
                                 self.assertTrue(
                                     await self._eventually(lambda: self._x11_viewable(window)),
                                     "MCP startup left its existing Chrome window hidden",
@@ -2272,13 +2302,14 @@ class McpStdioE2ETest(unittest.TestCase):
                 )
                 if not tray_chromes():
                     self.assertTrue(
-                        await self._eventually(lambda: not self._tray_daemon_running()),
+                        await self._eventually(lambda: not self._tray_daemon_running(daemon_lock)),
                         "The tray daemon kept running after the last tray Chrome quit",
                     )
             finally:
                 NormalChromeDriver(
                     user_data_dir=str(profile_path)
                 )._kill_chrome_with_user_data_dir()
+                self._stop_tray_daemon(home_path)
                 http_server.shutdown()
                 http_server.server_close()
                 http_thread.join(timeout=5)
