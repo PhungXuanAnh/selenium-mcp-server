@@ -1714,9 +1714,9 @@ class McpStdioE2ETest(unittest.TestCase):
                         bound_size = self._video_dimensions(bound_video_path)
                         address_size = self._video_dimensions(address_video_path)
                         # Native and screencast recordings round a fractional devicePixelRatio
-                        # viewport to even widths differently.
+                        # viewport to even sizes differently.
                         self.assertLessEqual(abs(bound_size[0] - address_size[0]), 2)
-                        self.assertEqual(bound_size[1] + 64, address_size[1])
+                        self.assertLessEqual(abs(bound_size[1] + 64 - address_size[1]), 2)
                         self.assertFalse(list(video_directory.glob(".*")))
                         self.assertFalse(
                             list(address_video_path.parent.glob(".*compact-address*"))
@@ -2325,9 +2325,11 @@ class McpStdioE2ETest(unittest.TestCase):
                             await open_page("n=2")
 
                             tab_state = await call_json("tabs", {"action": "list"})
+                            # Chrome may list the auto-opened DevTools window before the page.
+                            tabs_by_handle = {tab["handle"]: tab for tab in tab_state["tabs"]}
                             self.assertEqual(
                                 [{"url_pattern": rule["url_patterns"][0], "headers": {"Debug": "[REDACTED]"}}],
-                                tab_state["tabs"][0]["request_header_rules"],
+                                tabs_by_handle[active_handle]["request_header_rules"],
                             )
                             revealed = await call_json("request_headers", {"action": "list", "redact": False})
                             self.assertEqual(
