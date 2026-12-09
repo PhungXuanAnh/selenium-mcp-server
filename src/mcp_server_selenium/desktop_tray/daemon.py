@@ -6,6 +6,8 @@ menu lists hidden Chrome windows by project and closes a project's Chrome for go
 
 import argparse
 import fcntl
+import os
+import runpy
 import signal
 import sys
 from pathlib import Path
@@ -113,7 +115,10 @@ def main() -> int:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return 0
-    tray = SeleniumTray(Desktop())
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    custom_menu = config_home / "selenium-mcp-server/tray-menu.py"
+    tray_class = runpy.run_path(str(custom_menu))["BrowserTray"] if custom_menu.is_file() else SeleniumTray
+    tray = tray_class(Desktop())
     if not tray.refresh():
         return 0
 
