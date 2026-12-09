@@ -44,11 +44,12 @@ class NormalChromeDriver:
         self.focus_guard = FocusGuard(lambda: self.user_data_dir)
     
     @staticmethod
-    def _get_chromedriver_path() -> Optional[str]:
-        """Return path to a compatible chromedriver, downloading to ~/.cache/selenium if needed.
+    def _get_chromedriver_path(browser_version: Optional[str]) -> Optional[str]:
+        """Return a chromedriver for the running Chrome, downloading to ~/.cache/selenium if needed.
 
-        Uses the same cache location as selenium manager (~/.cache/selenium on all OSes).
-        Bypasses selenium manager entirely to avoid its network-first lookup delays.
+        Chrome keeps running its old version after the installed binary is updated, and
+        chromedriver refuses a browser of another major version, so the running version decides.
+        Uses the same cache location as selenium manager, bypassing its network-first lookup.
         """
         # Detect OS/arch -> Chrome for Testing platform string
         _machine = platform.machine().lower()
@@ -66,103 +67,151 @@ class NormalChromeDriver:
             return None
         _exe = "chromedriver.exe" if sys.platform == "win32" else "chromedriver"
 
-        # Detect installed Chrome version
-        _chrome_cmds = ["google-chrome-stable", "google-chrome", "chromium-browser", "chromium"]
-        if sys.platform == "darwin":
-            _chrome_cmds.insert(0, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-        _chrome_version = None
-        for _cmd in _chrome_cmds:
-            try:
-                _out = subprocess.run([_cmd, "--version"], capture_output=True, text=True, timeout=3).stdout
-                _m = re.search(r"(\d+\.\d+\.\d+\.\d+)", _out)
-                if _m:
-                    _chrome_version = _m.group(1)
-                    break
-            except Exception:
-                continue
-
-        if not _chrome_version:
-            logger.warning("Could not detect Chrome version; falling back to selenium manager")
+        if not browser_version:
+            logger.warning("Could not read the running Chrome version; falling back to selenium manager")
             return None
 
         # Cache path: ~/.cache/selenium/chromedriver/{platform}/{version}/{exe}
         # This is the same path selenium manager uses on all OSes
-        _cache_dir = os.path.join(
-            os.path.expanduser("~"), ".cache", "selenium", "chromedriver", _plat, _chrome_version
+        _platform_cache = os.path.join(
+            os.path.expanduser("~"), ".cache", "selenium", "chromedriver", _plat
         )
-        _cache_path = os.path.join(_cache_dir, _exe)
+        _cached = NormalChromeDriver._cached_chromedriver(_platform_cache, browser_version, _exe)
+        if _cached:
+            logger.debug(f"Using cached chromedriver {_cached} for Chrome {browser_version}")
+            return _cached
 
-        if os.path.isfile(_cache_path):
-            logger.debug(f"Using cached chromedriver {_chrome_version} from {_cache_path}")
-            return _cache_path
-
-        # Not cached — download it ourselves
-        _zip_name = f"chromedriver-{_plat}.zip"
-        _url = f"https://storage.googleapis.com/chrome-for-testing-public/{_chrome_version}/{_plat}/{_zip_name}"
-        _manual_cmd = (
-            f"python -c \""
-            f"import urllib.request,zipfile,os,shutil,tempfile; "
-            f"t=tempfile.mkdtemp(); z=os.path.join(t,'cd.zip'); "
-            f"urllib.request.urlretrieve('{_url}',z); "
-            f"zf=zipfile.ZipFile(z); "
-            f"m=[n for n in zf.namelist() if n.endswith('{_exe}')][0]; "
-            f"zf.extract(m,t); "
-            f"os.makedirs(r'{_cache_dir}',exist_ok=True); "
-            f"shutil.copy(os.path.join(t,m),r'{_cache_path}'); "
-            f"os.chmod(r'{_cache_path}',0o755); "
-            f"print('Done')\""
-        )
-
-        _msg = f"chromedriver {_chrome_version} not in cache. Downloading from {_url} ..."
-        logger.warning(_msg)
-        print(_msg, flush=True)
-
+        # Not cached — download it ourselves. Chrome for Testing publishes only some patch
+        # releases (e.g. 159.0.8154.59 but not stable 159.0.8154.58), so take the build's latest.
+        _driver_version = browser_version
         try:
-            os.makedirs(_cache_dir, exist_ok=True)
-            _zip_path = os.path.join(tempfile.mkdtemp(), "chromedriver.zip")
-            _last_pct = [-1]
-
-            def _progress(block_count, block_size, total_size):
-                if total_size > 0:
-                    pct = min(100, block_count * block_size * 100 // total_size)
-                    rounded = (pct // 10) * 10
-                    if rounded > _last_pct[0]:
-                        _last_pct[0] = rounded
-                        _p = f"Downloading chromedriver {_chrome_version}: {rounded}%"
-                        logger.info(_p)
-                        print(_p, flush=True)
-
-            urllib.request.urlretrieve(_url, _zip_path, reporthook=_progress)
-
-            with zipfile.ZipFile(_zip_path, "r") as zf:
-                _members = [n for n in zf.namelist() if n.endswith(f"/{_exe}") or n == _exe]
-                if not _members:
-                    raise FileNotFoundError(f"{_exe} not found in zip")
-                _tmp_dir = os.path.dirname(_zip_path)
-                zf.extract(_members[0], _tmp_dir)
-                shutil.copy(os.path.join(_tmp_dir, _members[0]), _cache_path)
-
-            os.chmod(_cache_path, 0o755)
-
-            # Remove old versions from cache (keep only the one we just downloaded)
-            _parent = os.path.dirname(_cache_dir)  # .../chromedriver/{platform}/
-            if os.path.isdir(_parent):
-                for _old in os.listdir(_parent):
-                    _old_path = os.path.join(_parent, _old)
-                    if os.path.isdir(_old_path) and _old != _chrome_version:
-                        shutil.rmtree(_old_path, ignore_errors=True)
-                        logger.info(f"Removed old chromedriver cache: {_old_path}")
-
-            _done = f"chromedriver {_chrome_version} saved to {_cache_path}"
-            logger.info(_done)
-            print(_done, flush=True)
-            return _cache_path
-
+            _driver_version = NormalChromeDriver._latest_chromedriver_patch(browser_version)
+            return NormalChromeDriver._download_chromedriver(
+                _platform_cache, _driver_version, _plat, _exe
+            )
         except Exception as dl_err:
+            _url = NormalChromeDriver._chromedriver_url(_driver_version, _plat)
+            _cache_dir = os.path.join(_platform_cache, _driver_version)
+            _cache_path = os.path.join(_cache_dir, _exe)
+            _manual_cmd = (
+                f"python -c \""
+                f"import urllib.request,zipfile,os,shutil,tempfile; "
+                f"t=tempfile.mkdtemp(); z=os.path.join(t,'cd.zip'); "
+                f"urllib.request.urlretrieve('{_url}',z); "
+                f"zf=zipfile.ZipFile(z); "
+                f"m=[n for n in zf.namelist() if n.endswith('{_exe}')][0]; "
+                f"zf.extract(m,t); "
+                f"os.makedirs(r'{_cache_dir}',exist_ok=True); "
+                f"shutil.copy(os.path.join(t,m),r'{_cache_path}'); "
+                f"os.chmod(r'{_cache_path}',0o755); "
+                f"print('Done')\""
+            )
             _err = f"Auto-download failed: {dl_err}. Download manually:\n  {_manual_cmd}"
             logger.error(_err)
             print(_err, flush=True)
             return None
+
+    @staticmethod
+    def _cached_chromedriver(platform_cache: str, browser_version: str, exe: str) -> Optional[str]:
+        """Return the newest cached chromedriver with the browser's major version, if any."""
+        major = browser_version.split(".")[0]
+        try:
+            versions = os.listdir(platform_cache)
+        except OSError:
+            return None
+        candidates = []
+        for version in versions:
+            path = os.path.join(platform_cache, version, exe)
+            if version.split(".")[0] == major and os.path.isfile(path):
+                candidates.append((tuple(int(part) for part in version.split(".")), path))
+        if not candidates:
+            return None
+        return max(candidates)[1]
+
+    @staticmethod
+    def _latest_chromedriver_patch(browser_version: str) -> str:
+        """Return the newest Chrome for Testing release of the browser's build."""
+        build = browser_version.rsplit(".", 1)[0]
+        url = (
+            "https://googlechromelabs.github.io/chrome-for-testing/"
+            "latest-patch-versions-per-build.json"
+        )
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            builds = json.loads(resp.read())["builds"]
+        if build not in builds:
+            raise LookupError(f"Chrome for Testing has no chromedriver for build {build}")
+        return builds[build]["version"]
+
+    @staticmethod
+    def _chromedriver_url(version: str, plat: str) -> str:
+        return (
+            f"https://storage.googleapis.com/chrome-for-testing-public/"
+            f"{version}/{plat}/chromedriver-{plat}.zip"
+        )
+
+    @staticmethod
+    def _download_chromedriver(platform_cache: str, version: str, plat: str, exe: str) -> str:
+        """Download one chromedriver release into the cache and return its path."""
+        _url = NormalChromeDriver._chromedriver_url(version, plat)
+        _cache_dir = os.path.join(platform_cache, version)
+        _cache_path = os.path.join(_cache_dir, exe)
+
+        _msg = f"chromedriver {version} not in cache. Downloading from {_url} ..."
+        logger.warning(_msg)
+        print(_msg, flush=True)
+
+        os.makedirs(_cache_dir, exist_ok=True)
+        _zip_path = os.path.join(tempfile.mkdtemp(), "chromedriver.zip")
+        _last_pct = [-1]
+
+        def _progress(block_count, block_size, total_size):
+            if total_size > 0:
+                pct = min(100, block_count * block_size * 100 // total_size)
+                rounded = (pct // 10) * 10
+                if rounded > _last_pct[0]:
+                    _last_pct[0] = rounded
+                    _p = f"Downloading chromedriver {version}: {rounded}%"
+                    logger.info(_p)
+                    print(_p, flush=True)
+
+        urllib.request.urlretrieve(_url, _zip_path, reporthook=_progress)
+
+        with zipfile.ZipFile(_zip_path, "r") as zf:
+            _members = [n for n in zf.namelist() if n.endswith(f"/{exe}") or n == exe]
+            if not _members:
+                raise FileNotFoundError(f"{exe} not found in zip")
+            _tmp_dir = os.path.dirname(_zip_path)
+            zf.extract(_members[0], _tmp_dir)
+            shutil.copy(os.path.join(_tmp_dir, _members[0]), _cache_path)
+
+        os.chmod(_cache_path, 0o755)
+
+        # Remove old versions from cache (keep only the one we just downloaded)
+        if os.path.isdir(platform_cache):
+            for _old in os.listdir(platform_cache):
+                _old_path = os.path.join(platform_cache, _old)
+                if os.path.isdir(_old_path) and _old != version:
+                    shutil.rmtree(_old_path, ignore_errors=True)
+                    logger.info(f"Removed old chromedriver cache: {_old_path}")
+
+        _done = f"chromedriver {version} saved to {_cache_path}"
+        logger.info(_done)
+        print(_done, flush=True)
+        return _cache_path
+
+    def _running_browser_version(self) -> Optional[str]:
+        """Return the version of the Chrome on the debug port, e.g. 158.0.8127.107."""
+        try:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{self.debug_port}/json/version", timeout=2
+            ) as resp:
+                browser = json.loads(resp.read()).get("Browser", "")
+        except (OSError, ValueError):
+            return None
+        match = re.search(r"(\d+\.\d+\.\d+\.\d+)", browser)
+        if not match:
+            return None
+        return match.group(1)
 
     def _port_file_path(self) -> Optional[str]:
         """Path to a file that records the debug port for this user_data_dir."""
@@ -753,7 +802,7 @@ class NormalChromeDriver:
         })
         
         # Resolve chromedriver from cache (downloading if needed) to bypass selenium manager
-        _driver_path = self._get_chromedriver_path()
+        _driver_path = self._get_chromedriver_path(self._running_browser_version())
         service = ChromeService(executable_path=_driver_path) if _driver_path else ChromeService()
         
         # Create the driver
