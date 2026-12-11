@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Add actionability inspection, controlled click strategies, verified contenteditable input, route-aware/composed network waits, bounded nested scrolling, frame/open-shadow scopes, accessibility selectors, and observed-effect evidence
 
 ### Changed
+- Stop launching Chrome with `--auto-open-devtools-for-tabs`, so new tabs no longer open DevTools (F12)
 - Make compact the default MCP tool profile; pass `--tool-profile legacy` for the original 24 tool names
 - Default compact `click` and legacy `click_to_element` to an actionability-checked DOM event click that never raises the Chrome window; trusted WebDriver click remains available as `click_mode="native"`
 - Shorten legacy tool descriptions and server instructions without changing legacy names or call contracts

@@ -566,9 +566,8 @@ class NormalChromeDriver:
         ChromeDriver fails with 'unable to discover open pages' if all open
         targets are extension service workers / background pages. This happens
         when the user closes all browser tabs but Chrome itself is still
-        running (e.g. only the DevTools window from --auto-open-devtools-for-tabs
-        remains). Create an about:blank page via the DevTools HTTP endpoint
-        (preferred — bypasses --remote-allow-origins) with a WebSocket
+        running (e.g. only a DevTools window remains). Create an about:blank
+        page via the DevTools HTTP endpoint (preferred — bypasses --remote-allow-origins) with a WebSocket
         fallback for newer Chrome versions that disable /json/new.
         """
         try:
@@ -682,7 +681,6 @@ class NormalChromeDriver:
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--start-maximized",  # Start Chrome maximized
-                "--auto-open-devtools-for-tabs",  # Auto-open DevTools for new tabs
                 *_local_network_access_arguments(),
             ]
             
@@ -697,7 +695,7 @@ class NormalChromeDriver:
             )
             
             # Poll for the DevTools port — Chrome may take several seconds to
-            # bind (cold start, slow disk, --auto-open-devtools-for-tabs, etc.)
+            # bind (cold start, slow disk, etc.)
             if self._wait_for_debug_port(timeout=20.0):
                 logger.info(f"Chrome started successfully on port {self.debug_port}")
                 self._save_port()
@@ -744,14 +742,13 @@ class NormalChromeDriver:
         if not self.check_chrome_debugger_port():
             logger.info(f"Chrome not detected on port {self.debug_port}, attempting to start a new instance")
             
-            # Start Chrome with DevTools auto-open
             if not self.user_data_dir:
                 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 self.user_data_dir = f"/tmp/chrome-debug-{timestamp}"
             
             logger.info(f"Starting Chrome with debugging port {self.debug_port} and user data dir {self.user_data_dir}")
             
-            # Start Chrome as a subprocess with DevTools auto-open
+            # Start Chrome as a subprocess
             cmd = [
                 "google-chrome-stable",
                 f"--remote-debugging-port={self.debug_port}",
@@ -762,7 +759,6 @@ class NormalChromeDriver:
                 "--no-default-browser-check",
                 "--enable-logging",  # Enable logging
                 "--start-maximized",  # Start Chrome maximized
-                "--auto-open-devtools-for-tabs",  # Auto-open DevTools for new tabs
                 *_local_network_access_arguments(),
             ]
             
@@ -777,7 +773,7 @@ class NormalChromeDriver:
             )
             
             # Poll for the DevTools port — Chrome may take several seconds to
-            # bind (cold start, slow disk, --auto-open-devtools-for-tabs, etc.)
+            # bind (cold start, slow disk, etc.)
             if not self._wait_for_debug_port(timeout=20.0):
                 self._log_chrome_failure(process, stderr_log)
                 raise RuntimeError("Failed to start Chrome browser")

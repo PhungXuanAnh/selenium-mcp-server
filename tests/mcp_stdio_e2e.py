@@ -2356,7 +2356,7 @@ class McpStdioE2ETest(unittest.TestCase):
                             await open_page("n=2")
 
                             tab_state = await call_json("tabs", {"action": "list"})
-                            # Chrome may list the auto-opened DevTools window before the page.
+                            # Chrome may list a DevTools window before the page.
                             tabs_by_handle = {tab["handle"]: tab for tab in tab_state["tabs"]}
                             self.assertEqual(
                                 [{"url_pattern": rule["url_patterns"][0], "headers": {"Debug": "[REDACTED]"}}],
