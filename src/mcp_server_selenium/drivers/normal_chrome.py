@@ -246,16 +246,24 @@ class NormalChromeDriver:
         dir_flag = f"--user-data-dir={self.user_data_dir}"
         try:
             if sys.platform == "linux":
+                port_owner_visible = False
                 for entry in os.listdir("/proc"):
                     if not entry.isdigit():
                         continue
                     try:
                         with open(f"/proc/{entry}/cmdline", "rb") as f:
                             cmdline = f.read().decode("utf-8", errors="replace")
-                        if port_flag in cmdline and dir_flag in cmdline:
+                        if port_flag not in cmdline:
+                            continue
+                        port_owner_visible = True
+                        if dir_flag in cmdline:
                             return True
                     except (PermissionError, FileNotFoundError, ProcessLookupError):
                         continue
+                # Inside a PID-namespace sandbox (e.g. bwrap --unshare-pid) the Chrome
+                # owning the port is invisible; trust the DevTools check then.
+                if not port_owner_visible:
+                    return True
             else:
                 # macOS / Windows: use ps or trust the DevTools check
                 result = subprocess.run(
